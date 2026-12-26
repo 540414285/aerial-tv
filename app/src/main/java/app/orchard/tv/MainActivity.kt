@@ -83,6 +83,7 @@ import app.orchard.tv.wallpaper.PhoneServer
 import app.orchard.tv.wallpaper.Wallpapers
 import app.orchard.tv.system.BootOpen
 import app.orchard.tv.system.CecSwitch
+import app.orchard.tv.system.CoocaaModelProps
 import app.orchard.tv.system.DiagLog
 import app.orchard.tv.system.FrameStats
 import app.orchard.tv.system.DroidlogicTvControl
@@ -772,6 +773,18 @@ class MainActivity : ComponentActivity() {
     /** Back on the top row, 150 ms after its lift. */
     private val startAsked = Runnable { if (vm.resumed) startScreensaver(asked = true) }
 
+    // Coocaa: re-arms the boot-time model.* pair after com.tianci.system's ~24 s clear
+    // (CoocaaModelProps), so the next boot starts straight in Aerial instead of the stock desktop.
+    private val modelPropsWrite = Runnable { CoocaaModelProps.write(this) }
+
+    // Personal build: last-instant re-arm on orderly shutdown (see resumeWork for the actions).
+    private val shutdownReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (CoocaaModelProps.applies(context)) DiagLog.i("shutdown re-arm=${CoocaaModelProps.write(context)}")
+        }
+    }
+    private var shutdownReceiverOn = false
+
     /** The Dolby Vision screensaver's start, fetched to disk while Home is still up (AerialStart.prepareAhead). */
     private val prepareScreensaver = Runnable {
         if (vm.resumed && !vm.screensaverVisible) lifecycleScope.launch { AerialStart.prepareAhead(this@MainActivity, SAVER_AHEAD_MS) }
@@ -1175,6 +1188,23 @@ class MainActivity : ComponentActivity() {
         // Where a screen-on broadcast was missed: the screen's own state.
         vm.screenOff = getSystemService<PowerManager>()?.isInteractive == false
         CecSwitch.register(this)
+        if (CoocaaModelProps.applies(this)) {
+            DiagLog.i("coocaa model props: armed=${CoocaaModelProps.armed(this)} write=${CoocaaModelProps.write(this)}")
+            idleHandler.removeCallbacks(modelPropsWrite)
+            // Personal build: dense re-arms, every 10 s for the first 3 min. The firmware clears
+            // the pair ~24 s in; a quick on-off that lands between a clear and the next write used
+            // to leave the next boot without its straight-in route.
+            for (delay in 10_000L..180_000L step 10_000L) idleHandler.postDelayed(modelPropsWrite, delay)
+        }
+        if (!shutdownReceiverOn) {
+            // Personal build: on orderly shutdown re-arm the pair one last time, so the next boot
+            // starts straight in Aerial no matter how soon the set was switched off. ACTION_SHUTDOWN
+            // plus the quick-power-off actions TVs carry around their fast-boot paths.
+            for (action in listOf(Intent.ACTION_SHUTDOWN, "android.intent.action.ACTION_SHUTDOWN_IPO", "android.intent.action.QUICKBOOT_POWEROFF")) {
+                Receivers.register(this, shutdownReceiver, IntentFilter(action), ContextCompat.RECEIVER_EXPORTED)
+            }
+            shutdownReceiverOn = true
+        }
         if (!minuteReceiverOn) {
             // TIME_TICK is a protected system broadcast; it is only delivered to registered receivers.
             Receivers.register(this, minuteReceiver, IntentFilter(Intent.ACTION_TIME_TICK), ContextCompat.RECEIVER_NOT_EXPORTED)

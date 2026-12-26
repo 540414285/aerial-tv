@@ -305,9 +305,13 @@ object AppCatalog {
             .sortedBy {
                 preferredHomes.indexOf(it.packageName).let { i -> if (i == -1) Int.MAX_VALUE else i }
             }
-        for (info in stockInfos) {
-            if (skyworthHomes && stockHomes.isNotEmpty()) continue
-            if (found.putIfAbsent(info.packageName, info to false) == null) stockHomes += info.packageName
+        // Personal build: SHOW_STOCK_HOME_TILES = false — no 原桌面 tiles on Home. The guard's own
+        // stock-home tracking (HomeGuardService.stockHomes) is independent and keeps working.
+        if (SHOW_STOCK_HOME_TILES) {
+            for (info in stockInfos) {
+                if (skyworthHomes && stockHomes.isNotEmpty()) continue
+                if (found.putIfAbsent(info.packageName, info to false) == null) stockHomes += info.packageName
+            }
         }
         if (skyworthHomes) found.remove("com.example.android.home")
         found.remove(context.packageName)
@@ -381,6 +385,9 @@ object AppCatalog {
             .apply { eraseColor(tint.copy(alpha = 1f).toArgb()) }.asImageBitmap()
         return TileArt(plain, null, androidx.compose.ui.geometry.Rect.Zero, tint, plain, placeholder = true)
     }
+
+    /** Personal build: whether stock homes get a 原桌面 tile; false — Aerial is the only Home shown. */
+    private const val SHOW_STOCK_HOME_TILES = false
 
     /** Stock homes worth a 原桌面 tile on Skyworth skyT963, most-used first; see load(). */
     private val SKYWORTH_PREFERRED_STOCK_HOMES = listOf("com.skyworth.officehomepage", "com.tianci.movieplatform")

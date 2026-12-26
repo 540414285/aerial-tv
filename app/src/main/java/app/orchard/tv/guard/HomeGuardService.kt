@@ -731,6 +731,23 @@ class HomeGuardService : AccessibilityService() {
      * unknown too: the guard leaves an unknown front alone when Aerial keeps being stopped, but a
      * Home press says what the viewer wants. Elsewhere the window change does it.
      */
+    // Personal build: Coocaa routes the remote's Home key to a fixed stock-desktop component
+    // (ccSystem SLauncher.startHomePage) and dies with ActivityNotFoundException when that package
+    // is disabled — so Home does nothing on top of an HDMI source. The firmware then broadcasts
+    // com.android.sky.SendHotKey with specialKey=3; bring Aerial forward on it. Lives here rather
+    // than in MainActivity: the guard service runs from boot whether or not Home ever reached the
+    // front, so the key works even when Aerial was never shown this boot.
+    private val coocaaHomeKey = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.getIntExtra("specialKey", 0) != 3) return
+            if (!intent.getBooleanExtra("isDown", false)) return
+            if (KidsWatch.homeInFront) return
+            Log.i(TAG, "coocaa hot key home; bringing Aerial forward")
+            runCatching { startActivity(MainActivity.bringBackIntent(context)) }
+                .onFailure { Log.w(TAG, "coocaa hot key home failed", it) }
+        }
+    }
+
     private val homeKey = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             // Not skipped where Aerial is the default Home: Panasonic DX01C (Skyworth-made, Tianci,
@@ -1206,6 +1223,7 @@ class HomeGuardService : AccessibilityService() {
         Receivers.register(this, dangbeiShutdown, IntentFilter(DANGBEI_STR_SHUTDOWN), ContextCompat.RECEIVER_EXPORTED)
         @Suppress("DEPRECATION")
         Receivers.register(this, homeKey, IntentFilter(Intent.ACTION_CLOSE_SYSTEM_DIALOGS), ContextCompat.RECEIVER_NOT_EXPORTED)
+        Receivers.register(this, coocaaHomeKey, IntentFilter("com.android.sky.SendHotKey"), ContextCompat.RECEIVER_EXPORTED)
         contentResolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ADB_ENABLED), false, adbObserver)
         contentResolver.registerContentObserver(Settings.Secure.getUriFor("screensaver_components"), false, screensaverObserver)
         GuardSetup.ensureAdb(this)
@@ -1617,6 +1635,7 @@ class HomeGuardService : AccessibilityService() {
         runCatching { unregisterReceiver(screenOn) }
         runCatching { unregisterReceiver(dangbeiShutdown) }
         runCatching { unregisterReceiver(homeKey) }
+        runCatching { unregisterReceiver(coocaaHomeKey) }
         if (uiBoostWatched) {
             uiBoostWatched = false
             runCatching { contentResolver.unregisterContentObserver(uiBoostObserver) }
