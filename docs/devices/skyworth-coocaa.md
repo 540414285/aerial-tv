@@ -313,3 +313,24 @@ Aerial 是默认桌面、守护绑定，主页键正常；但重启后一分钟�
 - 原桌面是京东的 `com.jd.tvos.launcher`，HOME 是 `ui.activity.TvEntryActivity`。重启后固件把 HOME 解析改回京东桌面，`set-home-activity` 能改回来，但每次重启都要再设。
 - 按主页键：系统（uid 1000）20–42 ms 内按组件启动 TvEntryActivity，不经过 HOME 解析，只能靠守护拉回。拉回后京东自己的进程（uid 10021）有时在 16–307 ms 内再起 `.MainActivity`、`ui.activity.elder.ElderMainActivity`（长辈模式），守护把它们当成用户打开的 App，停在长辈模式桌面直到下次按键（5 次里 3 次）。main 上（未发版）把这两个界面加进 `HOME_SCREENS_BEHIND_TRAMPOLINES`，没有真机验证。
 - `filterHomeAlways` 在这台更糟：按主页键落到长辈模式桌面、12 秒不回。不要开。
+
+## 酷开 85K6（8R134_P6E，RTD2885N，安卓 11，eng 固件 20240611）：自编译补丁开机直达 + CEC 下主页键修复（2026-12-26，fork 实测）
+
+85 英寸 Mini LED（2024 年购入）。与 75A7D（#894）同平台，`bootintent.xml` 的 `modelhome` 行为一致：`persist.service.model.pkg/.cls` 非空时开机直启指向的组件，`com.tianci.system` 开机约 24 秒清空这对属性。SELinux permissive（eng 固件），shell 可反射写属性。报告人在自己的 [fork](https://github.com/540414285/aerial-tv)（[补丁 commit](https://github.com/540414285/aerial-tv/commit/d7c61fe9)）里实测通过，做法与 #992 第 2 部分同源，上游未合入、仅供参考：
+
+- **`system/CoocaaModelProps.kt`（新增）**：反射 `SystemProperties.set` 写 `persist.service.model.pkg/.cls`，只写 `model.*` 不写 `homepage.*`（卸载 Aerial 后一个开机周期内自动回落酷开桌面，无黑屏风险）。
+- **`MainActivity` 接入**：Aerial 启动到前台立即写一次，之后每 10 秒补写、持续 3 分钟（覆盖固件 24 秒的清理）。实测开机全程零酷开桌面闪现。
+- **关机钩子**：监听 `ACTION_SHUTDOWN` 与酷开快速关机广播（`ACTION_SHUTDOWN_IPO`/`QUICKBOOT_POWEROFF`），正常关机瞬间最后补写一次。修复过两次「开机快开关 → 属性已清未写 → 无主页」事故；残余风险是硬断电恰好落在开机后 24–30 秒间。
+- **`apps/Apps.kt` 加 `SHOW_STOCK_HOME_TILES=false`**：应用列表不生成「原桌面」磁贴（酷开桌面已 `pm disable`）。
+
+### 机顶盒开 CEC 后物理主页键失灵（这台机芯独有发现，上游文档未记录）
+
+HDMI3 外接机顶盒、机顶盒开 CEC 后，从机顶盒侧唤醒电视，遥控器物理主页键没反应（adb `input keyevent` 却正常）：
+
+1. CEC One Touch Play 抢屏发生在 HDMI/显示通路底层，Android 窗口看不到（`mCurrentFocus` 仍指向 Aerial）；
+2. 物理主页键走创维 KeyHandler → `com.coocaa.ccSystem` `handleHotKey(3)` → `SLauncher.startHomePage` 拉起 `com.tianci.movieplatform`（已禁用）→ ActivityNotFoundException；
+3. 固件兜底发系统广播 `com.android.sky.SendHotKey`（extra：`specialKey=3`、`isDown`），但系统内置接收者同样只认 movieplatform。
+
+修复：在 Aerial 常驻守护服务 `HomeGuardService` 的 onCreate 里注册接收器监听 `com.android.sky.SendHotKey`，收到 `specialKey==3 && isDown` 且 Aerial 不在前台时 `startActivity(bringBackIntent(context))` 拉回前台。**关键教训：接收器必须注册在常驻服务里**——第一版注册在 `MainActivity.resumeWork` 失败，因为 Aerial 被 CEC 顶住从未到前台，注册代码根本没执行过。补丁装好后机顶盒 CEC 可放心开启。
+
+关闭机顶盒 CEC 也能绕过此问题，但会失去遥控透传和电源联动。
